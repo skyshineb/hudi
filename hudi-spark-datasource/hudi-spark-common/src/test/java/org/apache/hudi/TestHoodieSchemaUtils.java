@@ -51,6 +51,47 @@ public class TestHoodieSchemaUtils {
   }
 
   @Test
+  void testSchemaWithNullFieldResolvedFromTarget() {
+    Schema source = createRecord("nullRecord",
+        createPrimitiveField("id", Schema.Type.INT),
+        createPrimitiveField("c_float", Schema.Type.NULL));
+    Schema target = createRecord("nullRecord",
+        createPrimitiveField("id", Schema.Type.INT),
+        createPrimitiveField("c_float", Schema.Type.FLOAT));
+
+    Schema deduced = deduceWriterSchema(source, target);
+    assertEquals(Schema.Type.FLOAT, deduced.getField("c_float").schema().getType());
+  }
+
+  @Test
+  void testNestedNullFieldResolvedFromTarget() {
+    Schema source = createRecord("outer",
+        createNestedField("nested", createRecord("inner",
+            createPrimitiveField("nested_f", Schema.Type.NULL))));
+    Schema target = createRecord("outer",
+        createNestedField("nested", createRecord("inner",
+            createPrimitiveField("nested_f", Schema.Type.INT))));
+
+    Schema deduced = deduceWriterSchema(source, target);
+    Schema deducedInner = deduced.getField("nested").schema().getField("nested").schema();
+    assertEquals(Schema.Type.INT, deducedInner.getField("nested_f").schema().getType());
+  }
+
+  @Test
+  void testArrayAndMapNullFieldResolvedFromTarget() {
+    Schema source = createRecord("container",
+        createArrayField("arr", Schema.create(Schema.Type.NULL)),
+        createMapField("map", Schema.create(Schema.Type.NULL)));
+    Schema target = createRecord("container",
+        createArrayField("arr", Schema.create(Schema.Type.LONG)),
+        createMapField("map", Schema.create(Schema.Type.STRING)));
+
+    Schema deduced = deduceWriterSchema(source, target);
+    assertEquals(Schema.Type.LONG, deduced.getField("arr").schema().getElementType().getType());
+    assertEquals(Schema.Type.STRING, deduced.getField("map").schema().getValueType().getType());
+  }
+
+  @Test
   void testSimplePromotionWithComplexFields() {
     Schema start = createRecord("simple", createPrimitiveField("f", Schema.Type.INT));
     Schema end = createRecord("simple", createPrimitiveField("f", Schema.Type.LONG));

@@ -145,7 +145,9 @@ public class AvroSchemaEvolutionUtils {
       return targetSchema;
     }
 
-    InternalSchema sourceInternalSchema = convert(sourceSchema);
+    Schema normalizedSourceSchema = normalizeSourceSchemaForNullOnlyFields(sourceSchema, targetSchema);
+
+    InternalSchema sourceInternalSchema = convert(normalizedSourceSchema);
     InternalSchema targetInternalSchema = convert(targetSchema);
 
     List<String> colNamesSourceSchema = sourceInternalSchema.getAllColsFullName();
@@ -166,7 +168,7 @@ public class AvroSchemaEvolutionUtils {
 
     if (nullableUpdateColsInSource.isEmpty() && typeUpdateColsInSource.isEmpty()) {
       //standardize order of unions
-      return convert(sourceInternalSchema, sourceSchema.getFullName());
+      return convert(sourceInternalSchema, normalizedSourceSchema.getFullName());
     }
 
     TableChanges.ColumnUpdateChange schemaChange = TableChanges.ColumnUpdateChange.get(sourceInternalSchema);
@@ -184,7 +186,51 @@ public class AvroSchemaEvolutionUtils {
     }
 
 
-    return convert(SchemaChangeUtils.applyTableChanges2Schema(sourceInternalSchema, schemaChange), sourceSchema.getFullName());
+    return convert(SchemaChangeUtils.applyTableChanges2Schema(sourceInternalSchema, schemaChange), normalizedSourceSchema.getFullName());
+  }
+
+  private static Schema normalizeSourceSchemaForNullOnlyFields(Schema sourceSchema, Schema targetSchema) {
+    if (sourceSchema == null || targetSchema == null) {
+      return sourceSchema;
+    }
+
+    if (sourceSchema.getType() == Schema.Type.NULL && targetSchema.getType() != Schema.Type.NULL) {
+      return targetSchema;
+    }
+
+    if (sourceSchema.getType() == Schema.Type.RECORD && targetSchema.getType() == Schema.Type.RECORD) {
+      List<Schema.Field> normalizedFields = new ArrayList<>();
+      boolean changed = false;
+      for (Schema.Field sourceField : sourceSchema.getFields()) {
+        Schema normalizedFieldSchema = sourceField.schema();
+        Schema.Field targetField = targetSchema.getField(sourceField.name());
+        if (targetField != null) {
+          normalizedFieldSchema = normalizeSourceSchemaForNullOnlyFields(sourceField.schema(), targetField.schema());
+          changed = changed || normalizedFieldSchema != sourceField.schema();
+        }
+        normalizedFields.add(new Schema.Field(sourceField.name(), normalizedFieldSchema, sourceField.doc(), sourceField.defaultVal()));
+      }
+
+      if (!changed) {
+        return sourceSchema;
+      }
+
+      Schema normalizedRecord = Schema.createRecord(sourceSchema.getName(), sourceSchema.getDoc(),
+          sourceSchema.getNamespace(), sourceSchema.isError());
+      normalizedRecord.setFields(normalizedFields);
+      return normalizedRecord;
+    }
+
+    if (sourceSchema.getType() == Schema.Type.ARRAY && targetSchema.getType() == Schema.Type.ARRAY) {
+      Schema normalizedElementSchema = normalizeSourceSchemaForNullOnlyFields(sourceSchema.getElementType(), targetSchema.getElementType());
+      return normalizedElementSchema == sourceSchema.getElementType() ? sourceSchema : Schema.createArray(normalizedElementSchema);
+    }
+
+    if (sourceSchema.getType() == Schema.Type.MAP && targetSchema.getType() == Schema.Type.MAP) {
+      Schema normalizedValueSchema = normalizeSourceSchemaForNullOnlyFields(sourceSchema.getValueType(), targetSchema.getValueType());
+      return normalizedValueSchema == sourceSchema.getValueType() ? sourceSchema : Schema.createMap(normalizedValueSchema);
+    }
+
+    return sourceSchema;
   }
 }
-

@@ -42,6 +42,143 @@ import java.io.File
 
 class TestInsertTable extends HoodieSparkSqlTestBase {
 
+  test("TEST0001") {
+    withTempDir { tmp =>
+      val parquetTable = generateTableName
+      val hudiTable = generateTableName
+      val parquetTablePath = s"${tmp.getCanonicalPath}/$parquetTable"
+      val hudiTablePath = s"${tmp.getCanonicalPath}/$hudiTable"
+
+      withSQLConf(
+        "hoodie.schema.on.read.enable" -> "true",
+        "hoodie.schema.evolution.enable" -> "true",
+        "spark.sql.storeAssignmentPolicy" -> "LEGACY"
+      ) {
+        spark.sql(
+          s"""
+             |create table $parquetTable (
+             |  id int,
+             |  comb bigint,
+             |  c_float float,
+             |  c_double double,
+             |  c_decimal decimal(10,4),
+             |  c_string string,
+             |  c_date date,
+             |  c_timestamp timestamp,
+             |  c_boolean boolean,
+             |  c_binary binary,
+             |  c_date2 date,
+             |  par string
+             |) using parquet
+             |location '$parquetTablePath'
+             |""".stripMargin)
+
+        spark.sql(
+          s"""
+             |insert into $parquetTable values (
+             |  1,
+             |  1000L,
+             |  cast(1.25 as float),
+             |  cast(2.50 as double),
+             |  cast(123.4567 as decimal(10,4)),
+             |  'value',
+             |  date'2024-01-01',
+             |  timestamp'2024-01-01 12:34:56',
+             |  true,
+             |  cast('binary-value' as binary),
+             |  date'2024-01-02',
+             |  '2024-01-01'
+             |)
+             |""".stripMargin)
+
+        spark.sql(
+          s"""
+             |create table $hudiTable (
+             |  id int,
+             |  comb bigint,
+             |  c_float float,
+             |  c_double double,
+             |  c_decimal decimal(10,4),
+             |  c_string string,
+             |  c_date date,
+             |  c_timestamp timestamp,
+             |  c_boolean boolean,
+             |  c_binary binary,
+             |  c_date2 date,
+             |  par string
+             |) using hudi
+             |tblproperties (
+             |  'type' = 'mor',
+             |  'primaryKey' = 'id',
+             |  'preCombineField' = 'comb',
+             |  'hoodie.table.keygenerator.class' = 'org.apache.hudi.keygen.ComplexKeyGenerator',
+             |  'hoodie.index.type' = 'BUCKET',
+             |  'hoodie.bucket.index.num.buckets' = '3'
+             |)
+             |partitioned by (par)
+             |location '$hudiTablePath'
+             |""".stripMargin)
+
+        val df1 = spark.sql(
+          s"""
+             |select
+             |  id,
+             |  comb,
+             |  null as c_float,
+             |  null as c_double,
+             |  null as c_decimal,
+             |  null as c_string,
+             |  null as c_date,
+             |  null as c_timestamp,
+             |  null as c_boolean,
+             |  null as c_binary,
+             |  null as c_date2,
+             |  par
+             |from $parquetTable
+             |""".stripMargin)
+
+        df1.write
+          .format("hudi")
+          .option("hoodie.schema.on.read.enable", "true")
+          .option("hoodie.schema.evolution.enable", "true")
+          .option("hoodie.datasource.write.reconcile.schema", "true")
+          .option("hoodie.datasource.write.table.type", "MERGE_ON_READ")
+          .option("hoodie.datasource.write.precombine.field", "comb")
+          .option("hoodie.datasource.write.recordkey.field", "id")
+          .option("hoodie.datasource.write.partitionpath.field", "par")
+          .option("hoodie.datasource.write.keygenerator.class", "org.apache.hudi.keygen.ComplexKeyGenerator")
+          .option("hoodie.datasource.write.operation", "upsert")
+          .option("hoodie.upsert.shuffle.parallelism", "4")
+          .option("hoodie.index.type", "BUCKET")
+          .option("hoodie.bucket.index.num.buckets", "3")
+          .option("hoodie.datasource.write.hive_style_partitioning", "true")
+          .option("hoodie.table.name", hudiTable)
+          .mode(SaveMode.Append)
+          .save(hudiTablePath)
+
+        val row = spark.sql(
+          s"""
+             |select id, comb, c_float, c_double, c_decimal, c_string, c_date, c_timestamp, c_boolean, c_binary, c_date2, par
+             |from $hudiTable
+             |""".stripMargin).collect()
+
+        assert(row.length == 1)
+        assert(row.head.getAs[Int]("id") == 1)
+        assert(row.head.getAs[Long]("comb") == 1000L)
+        assert(row.head.getAs[String]("par") == "2024-01-01")
+        assert(row.head.isNullAt(row.head.fieldIndex("c_float")))
+        assert(row.head.isNullAt(row.head.fieldIndex("c_double")))
+        assert(row.head.isNullAt(row.head.fieldIndex("c_decimal")))
+        assert(row.head.isNullAt(row.head.fieldIndex("c_string")))
+        assert(row.head.isNullAt(row.head.fieldIndex("c_date")))
+        assert(row.head.isNullAt(row.head.fieldIndex("c_timestamp")))
+        assert(row.head.isNullAt(row.head.fieldIndex("c_boolean")))
+        assert(row.head.isNullAt(row.head.fieldIndex("c_binary")))
+        assert(row.head.isNullAt(row.head.fieldIndex("c_date2")))
+      }
+    }
+  }
+
   test("Test table type name incase-sensitive test") {
     withTempDir { tmp =>
       val targetTable = generateTableName
